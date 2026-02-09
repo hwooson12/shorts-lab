@@ -5,6 +5,8 @@ export interface Segment {
   text: string;
   normalized: string;
   attempt?: string;
+  bestAccuracy?: number;
+  dictationSkipped?: boolean;
   status: "idle" | "dictation_done" | "shadowing_done" | "completed";
 }
 

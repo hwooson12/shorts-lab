@@ -6,6 +6,12 @@ import type {
   PlaybackState,
 } from "@/types";
 import { calculateAccuracy } from "@/lib/accuracy";
+import {
+  saveSession as persistSession,
+  loadSession,
+  saveProgress,
+  loadProgress,
+} from "@/lib/sessionStorage";
 
 // ---------------------------------------------------------------------------
 // State shape
@@ -26,6 +32,7 @@ interface StudyState {
   // Dictation
   dictationInput: string;
   lastAccuracy: number | null;
+  answerRevealed: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -36,6 +43,7 @@ interface StudyActions {
   // Session
   setSession: (session: StudySession) => void;
   createSession: (url: string) => Promise<void>;
+  loadSessionFromStorage: (sessionId: string) => boolean;
 
   // Playback
   setCurrentSegmentIndex: (index: number) => void;
@@ -50,6 +58,11 @@ interface StudyActions {
   completeShadowing: () => void;
   completeOverspeed: () => void;
   nextSegment: () => void;
+
+  // UX flexibility
+  revealAnswer: () => void;
+  skipDictation: () => void;
+  toggleBlur: () => void;
 
   // Derived / helpers
   currentSegment: () => Segment | null;
@@ -100,6 +113,22 @@ function updateSegment(
 }
 
 // ---------------------------------------------------------------------------
+// Helper — persist current progress to localStorage
+// ---------------------------------------------------------------------------
+
+function persistProgress(state: StudyState) {
+  if (!state.session) return;
+  saveProgress(state.session.sessionId, {
+    currentSegmentIndex: state.playback.currentSegmentIndex,
+    currentStep: state.currentStep,
+    playbackRate: state.playback.playbackRate,
+    updatedAt: new Date().toISOString(),
+  });
+  // Also persist the session itself (segment statuses may have changed)
+  persistSession(state.session);
+}
+
+// ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
 
@@ -115,6 +144,7 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
 
   dictationInput: "",
   lastAccuracy: null,
+  answerRevealed: false,
 
   // ---- session actions ---------------------------------------------------
 
@@ -126,8 +156,46 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
       currentStep: "dictation",
       dictationInput: "",
       lastAccuracy: null,
+      answerRevealed: false,
       playback: { ...initialPlayback },
     });
+    persistSession(session);
+    saveProgress(session.sessionId, {
+      currentSegmentIndex: 0,
+      currentStep: "dictation",
+      playbackRate: 1.0,
+      updatedAt: new Date().toISOString(),
+    });
+  },
+
+  loadSessionFromStorage: (sessionId: string): boolean => {
+    const session = loadSession(sessionId);
+    if (!session) return false;
+
+    const progress = loadProgress(sessionId);
+
+    const step = progress?.currentStep ?? "dictation";
+    const segIndex = progress?.currentSegmentIndex ?? 0;
+    const rate = progress?.playbackRate ?? 1.0;
+    const defaults = playbackDefaultsForStep(step);
+
+    set({
+      session,
+      loading: false,
+      error: null,
+      currentStep: step,
+      dictationInput: "",
+      lastAccuracy: null,
+      answerRevealed: false,
+      playback: {
+        ...initialPlayback,
+        ...defaults,
+        currentSegmentIndex: segIndex,
+        playbackRate: rate,
+      },
+    });
+
+    return true;
   },
 
   createSession: async (url: string) => {
@@ -197,6 +265,7 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
       currentStep: step,
       dictationInput: "",
       lastAccuracy: null,
+      answerRevealed: false,
       playback: { ...state.playback, ...defaults },
     }));
   },
@@ -210,11 +279,15 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
 
     const accuracy = calculateAccuracy(input, segment.normalized);
 
+    // Track best accuracy
+    const best = Math.max(accuracy, segment.bestAccuracy ?? 0);
+
     if (accuracy >= 0.9) {
       // Pass — mark segment as dictation_done, advance to shadowing
       const updated = updateSegment(session, playback.currentSegmentIndex, {
         status: "dictation_done",
         attempt: input,
+        bestAccuracy: best,
       });
 
       const shadowingDefaults = playbackDefaultsForStep("shadowing");
@@ -222,12 +295,19 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
         session: updated,
         dictationInput: input,
         lastAccuracy: accuracy,
+        answerRevealed: false,
         currentStep: "shadowing",
         playback: { ...state.playback, ...shadowingDefaults },
       }));
+
+      persistProgress({ ...get() });
     } else {
       // Fail — store attempt and accuracy, stay on dictation
+      const updated = updateSegment(session, playback.currentSegmentIndex, {
+        bestAccuracy: best,
+      });
       set({
+        session: updated,
         dictationInput: input,
         lastAccuracy: accuracy,
       });
@@ -250,6 +330,8 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
       currentStep: "overspeed",
       playback: { ...state.playback, ...overspeedDefaults },
     }));
+
+    persistProgress({ ...get() });
   },
 
   completeOverspeed: () => {
@@ -275,6 +357,7 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
         currentStep: "dictation",
         dictationInput: "",
         lastAccuracy: null,
+        answerRevealed: false,
         playback: {
           ...state.playback,
           ...dictationDefaults,
@@ -282,6 +365,8 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
         },
       }));
     }
+
+    persistProgress({ ...get() });
   },
 
   nextSegment: () => {
@@ -296,10 +381,50 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
       currentStep: "dictation",
       dictationInput: "",
       lastAccuracy: null,
+      answerRevealed: false,
       playback: {
         ...state.playback,
         ...dictationDefaults,
         currentSegmentIndex: nextIndex,
+      },
+    }));
+
+    persistProgress({ ...get() });
+  },
+
+  // ---- UX flexibility actions --------------------------------------------
+
+  revealAnswer: () => {
+    set({ answerRevealed: true });
+  },
+
+  skipDictation: () => {
+    const { session, playback } = get();
+    if (!session) return;
+
+    const updated = updateSegment(session, playback.currentSegmentIndex, {
+      status: "dictation_done",
+      dictationSkipped: true,
+    });
+
+    const shadowingDefaults = playbackDefaultsForStep("shadowing");
+    set((state) => ({
+      session: updated,
+      currentStep: "shadowing",
+      dictationInput: "",
+      lastAccuracy: null,
+      answerRevealed: false,
+      playback: { ...state.playback, ...shadowingDefaults },
+    }));
+
+    persistProgress({ ...get() });
+  },
+
+  toggleBlur: () => {
+    set((state) => ({
+      playback: {
+        ...state.playback,
+        isBlurEnabled: !state.playback.isBlurEnabled,
       },
     }));
   },

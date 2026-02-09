@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 
 const WHISPER_CPP_PATH =
   process.env.WHISPER_CPP_PATH ||
-  path.join(os.homedir(), "whisper.cpp", "main");
+  path.join(os.homedir(), "whisper.cpp", "build", "bin", "whisper-cli");
 
 const WHISPER_MODEL_PATH =
   process.env.WHISPER_MODEL_PATH ||

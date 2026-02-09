@@ -1,12 +1,25 @@
 "use client";
 
+import { useEffect } from "react";
+import { useParams } from "next/navigation";
 import { useStudyStore } from "@/store/useStudyStore";
 import StudyPanel from "@/components/StudyPanel";
 import VideoPlayer from "@/components/VideoPlayer";
 
 export default function StudyPage() {
+  const params = useParams<{ sessionId: string }>();
   const session = useStudyStore((s) => s.session);
   const loading = useStudyStore((s) => s.loading);
+  const loadSessionFromStorage = useStudyStore(
+    (s) => s.loadSessionFromStorage,
+  );
+
+  // Hydrate from localStorage on mount if no session is loaded
+  useEffect(() => {
+    if (!session && params.sessionId) {
+      loadSessionFromStorage(params.sessionId);
+    }
+  }, [session, params.sessionId, loadSessionFromStorage]);
 
   // ---- Loading / empty state -----------------------------------------------
   if (!session) {
