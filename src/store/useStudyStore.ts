@@ -58,6 +58,7 @@ interface StudyActions {
   completeShadowing: () => void;
   completeOverspeed: () => void;
   nextSegment: () => void;
+  goToSegment: (index: number) => void;
 
   // UX flexibility
   revealAnswer: () => void;
@@ -386,6 +387,46 @@ export const useStudyStore = create<StudyState & StudyActions>()((set, get) => (
         ...state.playback,
         ...dictationDefaults,
         currentSegmentIndex: nextIndex,
+      },
+    }));
+
+    persistProgress({ ...get() });
+  },
+
+  goToSegment: (index: number) => {
+    const { session } = get();
+    if (!session || index < 0 || index >= session.segments.length) return;
+
+    const seg = session.segments[index];
+
+    // Pick the right step based on segment status
+    let step: LearningStep;
+    switch (seg.status) {
+      case "idle":
+        step = "dictation";
+        break;
+      case "dictation_done":
+        step = "shadowing";
+        break;
+      case "shadowing_done":
+        step = "overspeed";
+        break;
+      case "completed":
+        // Allow re-practice from dictation
+        step = "dictation";
+        break;
+    }
+
+    const defaults = playbackDefaultsForStep(step);
+    set((state) => ({
+      currentStep: step,
+      dictationInput: "",
+      lastAccuracy: null,
+      answerRevealed: false,
+      playback: {
+        ...state.playback,
+        ...defaults,
+        currentSegmentIndex: index,
       },
     }));
 
